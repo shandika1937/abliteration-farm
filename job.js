@@ -153,18 +153,36 @@ function failHtml(reason) {
   };
 }
 
-function runFarmer(extraArgs = []) {
+function runFarmer(extraArgs = [], onProgress = null) {
   return new Promise((resolve) => {
     const args = [FARMER, '--count', '1', '--buy', '--bin', FARM_BIN, '--json', ...extraArgs];
     if (FARM_PROXY) args.push('--proxy', FARM_PROXY);
     const child = spawn(process.execPath, args, { cwd: DIR, env: process.env });
     let stdout = '';
     let stderr = '';
+    let pending = '';
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 45 * 60 * 1000);
-    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    const handleLine = (line) => {
+      if (!onProgress) return;
+      const pm = line.match(/^FARM_PROGRESS:(\{.*\})$/);
+      if (pm) {
+        try { onProgress(JSON.parse(pm[1])); } catch {}
+      }
+    };
+    child.stdout.on('data', (d) => {
+      const str = d.toString();
+      stdout += str;
+      pending += str;
+      let idx;
+      while ((idx = pending.indexOf('\n')) >= 0) {
+        handleLine(pending.slice(0, idx).trim());
+        pending = pending.slice(idx + 1);
+      }
+    });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
     child.on('close', () => {
       clearTimeout(timer);
+      if (pending.trim()) handleLine(pending.trim());
       const m = stdout.match(/^FARM_RESULT:(\{.*\})\s*$/m);
       if (m) { try { return resolve(JSON.parse(m[1])); } catch {} }
       resolve({ ok: false, error: (stderr || stdout || 'farmer exited without result').trim().split('\n').slice(-3).join(' | ') });
@@ -173,11 +191,40 @@ function runFarmer(extraArgs = []) {
   });
 }
 
+function progressHtml(stage, etaSec) {
+  const mins = Math.max(1, Math.ceil(Number(etaSec || 60) / 60));
+  return [
+    '<h2>⏳ FARMING...</h2>',
+    '<table bordered striped>',
+    '<tr><th>Platform</th><td>Abliteration.ai</td></tr>',
+    `<tr><th>Tahap</th><td>${esc(stage)}</td></tr>`,
+    `<tr><th>Estimasi selesai</th><td>±${mins} menit lagi</td></tr>`,
+    '</table>',
+    '<blockquote>Bot otomatis beli plan <b>Developer</b> setelah akun jadi.</blockquote>',
+  ].join('\n');
+}
+
 async function main() {
   if (!Number.isSafeInteger(chatId) || chatId === 0) throw new Error('bad chatId');
   try {
     log('job start chat', chatId, 'msg', messageId || '-');
-    let res = await runFarmer();
+    const progressState = { stage: 'Menyiapkan browser & proxy', etaSec: 240, lastEdit: 0, lastStage: '' };
+    const maybeEdit = () => {
+      if (!messageId) return;
+      const now = Date.now();
+      if (now - progressState.lastEdit < 4000 && progressState.stage === progressState.lastStage) return;
+      if (now - progressState.lastEdit < 2500) return;
+      progressState.lastEdit = now;
+      progressState.lastStage = progressState.stage;
+      editRich(chatId, messageId, progressHtml(progressState.stage, progressState.etaSec)).catch(() => {});
+    };
+    const onProgress = (p) => {
+      if (p && p.stage) progressState.stage = p.stage;
+      if (p && p.etaSec) progressState.etaSec = p.etaSec;
+      log('progress:', progressState.stage, '| eta', progressState.etaSec + 's');
+      maybeEdit();
+    };
+    let res = await runFarmer([], onProgress);
     log('run1 ok', res.ok, res.ok ? res.account?.email : String(res.error).slice(0, 120));
 
     if (!res.ok && /RATE_LIMITED/i.test(res.error || '')) {
@@ -192,7 +239,9 @@ async function main() {
       await editRich(chatId, messageId, waitHtml);
       log('rate limited, waiting', waitSec, 's');
       await sleep((waitSec + 5) * 1000);
-      res = await runFarmer(['--wait-rate-limit']);
+      progressState.stage = 'Lanjut farm setelah limit';
+      progressState.etaSec = 240;
+      res = await runFarmer(['--wait-rate-limit'], onProgress);
       log('run2 ok', res.ok, res.ok ? res.account?.email : String(res.error).slice(0, 120));
     }
 
@@ -203,6 +252,10 @@ async function main() {
       let sent = await sendRich(destId, html, keyboard);
       if (!sent) sent = await sendRich(chatId, html, keyboard);
       log('result sent to', sent ? destId : 'failed', 'email', res.account.email);
+      if (sent && sent.message_id) {
+        const pin = await tg('pinChatMessage', { chat_id: sent.chat?.id || destId, message_id: sent.message_id, disable_notification: true });
+        log('pin result', pin.ok ? 'ok' : 'failed: ' + (pin.description || pin.error || ''));
+      }
       if (messageId) {
         if (destId !== chatId) await editRich(chatId, messageId, `<h2>✅ SELESAI</h2>\n<blockquote>Hasil farm sudah dikirim ke <code>${esc(destId)}</code>.</blockquote>`);
         else await editRich(chatId, messageId, '<h2>✅ SELESAI</h2>\n<blockquote>Hasil farm sudah dikirim di pesan bawah.</blockquote>');

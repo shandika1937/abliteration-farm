@@ -7,3 +7,5 @@ job.pid
 .running-*
 states/
 accounts.json
+proxies.txt
+proxies.meta.json

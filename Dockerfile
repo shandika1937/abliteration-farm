@@ -1,7 +1,7 @@
 FROM node:20-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    chromium ca-certificates fonts-liberation libasound2 libnss3 libgbm1 libxss1 \
+    chromium curl ca-certificates fonts-liberation libasound2 libnss3 libgbm1 libxss1 \
  && rm -rf /var/lib/apt/lists/*
 
 ENV CHROME_PATH=/usr/bin/chromium

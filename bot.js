@@ -4,6 +4,8 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const http = require('http');
+const proxyPool = require('./proxyPool');
 
 const DIR = __dirname;
 const FARMER = path.join(DIR, 'farmer.js');
@@ -228,14 +230,24 @@ async function handleRun(chatId, messageId, userId) {
   try {
     const status = [
       '<h2>⏳ FARMING...</h2>',
-      '<blockquote>Sedang membuat akun <b>Abliteration.ai</b> + auto beli plan <b>Developer</b>. Tunggu sebentar ya.</blockquote>',
+      '<table bordered striped>',
+      '<tr><th>Platform</th><td>Abliteration.ai</td></tr>',
+      '<tr><th>Tahap</th><td>Menyiapkan browser & proxy</td></tr>',
+      '<tr><th>Estimasi selesai</th><td>±4 menit lagi</td></tr>',
+      '</table>',
+      '<blockquote>Bot otomatis beli plan <b>Developer</b> setelah akun jadi.</blockquote>',
     ].join('\n');
-    const edited = await editRich(chatId, messageId, status);
-    if (!edited) await sendRich(chatId, status);
+    let statusMsgId = messageId || null;
+    let edited = false;
+    if (statusMsgId) edited = await editRich(chatId, statusMsgId, status);
+    if (!edited) {
+      const sent = await sendRich(chatId, status);
+      statusMsgId = sent?.message_id || null;
+    }
 
     fs.writeFileSync(lockFile, 'spawning');
     const logFd = fs.openSync(path.join(DIR, 'jobs.log'), 'a');
-    const child = spawn(process.execPath, [path.join(DIR, 'job.js'), String(chatId), String(messageId || '')], {
+    const child = spawn(process.execPath, [path.join(DIR, 'job.js'), String(chatId), String(statusMsgId || '')], {
       cwd: DIR,
       env: process.env,
       detached: true,
@@ -363,11 +375,44 @@ async function handleUpdate(u) {
   }
 }
 
+function startControlServer() {
+  const port = Number(process.env.PORT || 0);
+  if (!port) return;
+  const key = process.env.TRIGGER_KEY || '';
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://localhost');
+    if (u.pathname !== '/trigger') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      return res.end('farm bot ok');
+    }
+    if (!key || u.searchParams.get('key') !== key) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      return res.end('forbidden');
+    }
+    const chat = Number(u.searchParams.get('chat') || loadSettings().resultChatId || -1005948804726);
+    const runNow = u.searchParams.get('now') !== '0';
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, chat, trigger: runNow }));
+    if (runNow) handleRun(chat, null, OWNER_ID).catch((e) => log('trigger error:', e.message));
+  });
+  server.listen(port, '0.0.0.0', () => log('control server listening on', port));
+}
+
+function warmProxies() {
+  const run = () => proxyPool.refreshIfStale(60 * 60 * 1000)
+    .then((m) => log('proxy pool:', JSON.stringify(m)))
+    .catch((e) => log('proxy refresh error:', e.message));
+  setTimeout(run, 1500);
+  setInterval(run, 30 * 60 * 1000);
+}
+
 async function main() {
   if (!TOKEN) throw new Error('BOT_TOKEN missing in .env');
   await tg('setMyCommands', { commands: [{ command: 'farm', description: 'Farm akun + auto beli plan Developer' }] }).catch(() => {});
   const me = await tg('getMe');
   log('bot online:', me?.result?.username || 'unknown', '| owner:', OWNER_ID);
+  startControlServer();
+  warmProxies();
 
   let offset = 0;
   while (true) {

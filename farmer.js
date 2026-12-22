@@ -5,10 +5,11 @@ const { chromium } = require('playwright-core');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mail = require('./tempmail');
+const proxyPool = require('./proxyPool');
 
 const CHROME = process.env.CHROME_PATH || '/data/data/com.termux/files/usr/bin/chromium-browser';
 const BASE = 'https://abliteration.ai';
-const EMAIL_API = 'https://www.emailnator.com';
 const OUT_DIR = __dirname;
 const ACCOUNTS_FILE = path.join(OUT_DIR, 'accounts.json');
 const STATES_DIR = path.join(OUT_DIR, 'states');
@@ -19,9 +20,11 @@ function parseArgs(argv) {
     buy: true,
     bin: '374355128',
     emailType: 3,
-    maxEmailTries: 6,
+    maxEmailTries: 18,
     cardRetries: 3,
     proxy: process.env.PROXY || null,
+    proxyFile: process.env.FARM_PROXY_FILE || null,
+    noProxy: false,
     headless: true,
     waitRateLimit: false,
     password: null,
@@ -40,6 +43,8 @@ function parseArgs(argv) {
     else if (a === '--max-tries') out.maxEmailTries = parseInt(next(), 10);
     else if (a === '--card-retries') out.cardRetries = parseInt(next(), 10);
     else if (a === '--proxy') out.proxy = next();
+    else if (a === '--proxy-file') out.proxyFile = next();
+    else if (a === '--no-proxy') out.noProxy = true;
     else if (a === '--headed') out.headless = false;
     else if (a === '--json') out.json = true;
     else if (a === '--wait-rate-limit') out.waitRateLimit = true;
@@ -71,6 +76,7 @@ function printHelp() {
 const randInt = (n) => crypto.randomInt(0, n);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+function progress(stage, etaSec) { try { console.log('FARM_PROGRESS:' + JSON.stringify({ stage, etaSec })); } catch {} }
 
 function genPassword() {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -200,14 +206,29 @@ async function launch(opts) {
   });
 }
 
-async function newContext(browser, opts, storageState) {
+function parseProxy(p) {
+  if (!p) return null;
+  try {
+    const u = new URL(p);
+    const cfg = { server: `${u.protocol}//${u.host}` };
+    if (u.username) cfg.username = decodeURIComponent(u.username);
+    if (u.password) cfg.password = decodeURIComponent(u.password);
+    return cfg;
+  } catch {
+    return { server: p };
+  }
+}
+
+async function newContext(browser, opts, storageState, proxyOverride = undefined) {
   const cfg = {
     userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36',
     viewport: { width: 412, height: 915 },
     locale: 'en-US',
     timezoneId: 'Asia/Jakarta',
   };
-  if (opts.proxy) cfg.proxy = { server: opts.proxy };
+  const proxyStr = proxyOverride !== undefined ? proxyOverride : (opts.noProxy ? null : opts.proxy);
+  const pc = parseProxy(proxyStr);
+  if (pc) cfg.proxy = pc;
   if (storageState) cfg.storageState = storageState;
   const ctx = await browser.newContext(cfg);
   await ctx.addInitScript(() => {
@@ -360,28 +381,99 @@ async function buyDeveloper(page, opts) {
   return { ok: false, error: 'all card attempts failed' };
 }
 
-async function createOne(browser, opts) {
-  for (let tryNo = 1; tryNo <= opts.maxEmailTries; tryNo++) {
-    const email = await genEmail(opts.emailType);
-    const password = opts.password || genPassword();
-    log(`account try ${tryNo}: ${email}`);
+function buildMailPlan() {
+  const specs = [
+    { name: 'emailnator', emailType: 3 },
+    { name: 'emailnator', emailType: 3 },
+    { name: 'emailnator', emailType: 2 },
+    { name: 'emailnator', emailType: 8 },
+    { name: 'emailnator', emailType: 3 },
+    { name: 'guerrillamail' },
+    { name: 'maildrop' },
+    { name: 'mail.tm' },
+    { name: 'emailnator', emailType: 1 },
+  ];
+  for (let i = specs.length - 1; i > 0; i--) {
+    const j = randInt(i + 1);
+    [specs[i], specs[j]] = [specs[j], specs[i]];
+  }
+  // keep dotGmail near the front: 50% of the time try it first
+  const idx3 = specs.findIndex((x) => x.name === 'emailnator' && x.emailType === 3);
+  if (idx3 > 0 && randInt(2) === 0) {
+    const [it] = specs.splice(idx3, 1);
+    specs.unshift(it);
+  }
+  return specs;
+}
 
-    const seenIds = new Set((await messageIds(email)).map((m) => m.id));
-    const ctx = await newContext(browser, opts);
+async function createOne(browser, opts) {
+  let proxies = [];
+  if (!opts.noProxy) {
+    proxies = proxyPool.loadProxies();
+    if (opts.proxy && !proxies.includes(opts.proxy)) proxies.unshift(opts.proxy);
+  }
+  // shuffle and cap proxies used for this account
+  for (let i = proxies.length - 1; i > 0; i--) {
+    const j = randInt(i + 1);
+    [proxies[i], proxies[j]] = [proxies[j], proxies[i]];
+  }
+  if (proxies.length > 12) proxies = proxies.slice(0, 12);
+  const mailPlan = buildMailPlan();
+  let lastRateLimited = null;
+  let lastError = null;
+
+  for (let tryNo = 1; tryNo <= opts.maxEmailTries; tryNo++) {
+    const proxy = proxies.length ? proxies[(tryNo - 1) % proxies.length] : null;
+    const spec = mailPlan[(tryNo - 1) % mailPlan.length];
+    progress('Menyiapkan temp mail & proxy', 240);
+
+    let inbox;
+    try {
+      inbox = await mail.createInbox(spec.name, { emailType: spec.emailType });
+    } catch (e) {
+      lastError = e;
+      log(`  inbox ${spec.name} gagal: ${e.message.slice(0, 120)}`);
+      continue;
+    }
+    const email = inbox.email;
+    const password = opts.password || genPassword();
+    log(`account try ${tryNo}: ${email} [${inbox.provider}${inbox.type ? ':' + inbox.type : ''}${proxy ? ' | ' + proxy : ' | direct'}]`);
+
+    let seenIds = new Set();
+    try {
+      seenIds = new Set((await mail.listMessages(inbox)).map((m) => m.id));
+    } catch {}
+
+    let ctx;
+    try {
+      ctx = await newContext(browser, opts, undefined, proxy);
+    } catch (e) {
+      lastError = e;
+      log('  context error:', e.message.slice(0, 120));
+      continue;
+    }
     const page = await ctx.newPage();
     page.setDefaultTimeout(45000);
 
     try {
+      progress('Mendaftar akun Abliteration.ai', 210);
       const su = await signup(page, email, password);
       if (su.status === 'denied') {
-        log('  policy denied (temp domain / alias flagged), trying another email');
+        log('  policy denied (domain/alias kena Radar), coba temp mail / proxy lain');
+        lastError = new Error('policy denied');
         await ctx.close();
         continue;
       }
       if (su.status === 'rate_limited') {
+        lastRateLimited = su;
         await ctx.close();
+        const hasMoreProxy = tryNo < proxies.length;
+        if (hasMoreProxy) {
+          log(`  rate limited, rotate proxy (${tryNo}/${proxies.length})`);
+          continue;
+        }
         if (!opts.waitRateLimit) {
-          throw new Error(`RATE_LIMITED: wait ${su.waitSeconds}s (or use --proxy / --wait-rate-limit)`);
+          throw new Error(`RATE_LIMITED: wait ${su.waitSeconds}s`);
         }
         log(`  rate limited, sleeping ${su.waitSeconds}s...`);
         await sleep((su.waitSeconds + 5) * 1000);
@@ -390,23 +482,28 @@ async function createOne(browser, opts) {
       }
       if (su.status !== 'ok') {
         log('  signup failed:', JSON.stringify(su).slice(0, 200));
+        lastError = new Error(su.form || su.status);
         await ctx.close();
         continue;
       }
 
+      progress('Menunggu kode verifikasi email', 150);
       log('  verification email waiting...');
-      const code = await waitForCode(email, seenIds, 150000);
-      if (!code) {
+      const hit = await mail.waitForCode(inbox, seenIds, 150000);
+      if (!hit || !hit.code) {
         log('  no verification code received');
+        lastError = new Error('verification code timeout');
         await ctx.close();
         continue;
       }
+      const code = hit.code;
       log('  code:', code);
       await page.locator('input[name=code]').fill(code);
       await page.waitForURL('**/console**', { timeout: 30000 }).catch(() => {});
       await page.waitForTimeout(5000);
       if (!page.url().includes('/console')) {
         log('  did not reach console:', page.url());
+        lastError = new Error('console not reached');
         await ctx.close();
         continue;
       }
@@ -414,15 +511,18 @@ async function createOne(browser, opts) {
       const acc = {
         email,
         password,
+        provider: inbox.provider,
         apiKey: null,
         plan: 'free',
         bought: false,
         card: null,
+        proxy: proxy || null,
         createdAt: new Date().toISOString(),
         stateFile: null,
         status: 'account_created',
       };
 
+      progress('Membuat API key', 90);
       try {
         const k = await createApiKey(page, `${opts.keyName}-${Date.now().toString(36)}`);
         acc.apiKey = k.secret;
@@ -435,6 +535,7 @@ async function createOne(browser, opts) {
       }
 
       if (opts.buy) {
+        progress('Membeli plan Developer', 60);
         log('  buying Developer plan...');
         try {
           const r = await buyDeveloper(page, opts);
@@ -454,6 +555,7 @@ async function createOne(browser, opts) {
         }
       }
 
+      progress('Mengecek sisa credit', 20);
       if (acc.apiKey) {
         try {
           const cr = await fetch('https://api.abliteration.ai/v1/credits', {
@@ -472,6 +574,7 @@ async function createOne(browser, opts) {
         }
       }
 
+      progress('Menyimpan hasil', 5);
       fs.mkdirSync(STATES_DIR, { recursive: true });
       const safe = email.replace(/[^a-zA-Z0-9._-]/g, '_');
       const stateFile = path.join(STATES_DIR, `${safe}.json`);
@@ -484,10 +587,14 @@ async function createOne(browser, opts) {
     } catch (e) {
       await ctx.close().catch(() => {});
       if (/RATE_LIMITED/.test(e.message)) throw e;
+      lastError = e;
       log('  attempt error:', e.message.slice(0, 200));
     }
   }
-  throw new Error('failed to create account after retries');
+  if (lastRateLimited) {
+    throw new Error(`RATE_LIMITED: wait ${lastRateLimited.waitSeconds || 1800}s`);
+  }
+  throw new Error(`failed after retries: ${lastError ? lastError.message : 'unknown'}`);
 }
 
 async function main() {
