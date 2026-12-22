@@ -41,7 +41,7 @@ async function fetchText(url, timeoutMs = 15000) {
   }
 }
 
-function checkProxy(proxy, timeoutSec = 8) {
+function checkProxy(proxy, timeoutSec = 6) {
   return new Promise((resolve) => {
     const args = ['-s', '-m', String(timeoutSec), '-x', proxy, '-o', '/dev/null', '-w', '%{http_code}', 'https://abliteration.ai/sign-up'];
     const c = spawn('curl', args, { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -62,7 +62,7 @@ function checkProxy(proxy, timeoutSec = 8) {
   });
 }
 
-async function validatePool(proxies, { concurrency = 20, maxKeep = 60, maxCheck = 180 } = {}) {
+async function validatePool(proxies, { concurrency = 30, maxKeep = 40, maxCheck = 500 } = {}) {
   const candidates = proxies.slice(0, maxCheck);
   const good = [];
   let idx = 0;
@@ -98,7 +98,7 @@ function loadProxies() {
   return [...new Set(out)];
 }
 
-async function refresh({ maxKeep = 60, maxCandidates = 250 } = {}) {
+async function refresh({ maxKeep = 40, maxCandidates = 500 } = {}) {
   const set = new Set();
   const results = await Promise.all(SOURCES.map((u) => fetchText(u)));
   for (const t of results) parseProxies(t, set);

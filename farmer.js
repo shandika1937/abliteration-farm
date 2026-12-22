@@ -417,13 +417,14 @@ async function createOne(browser, opts) {
     const j = randInt(i + 1);
     [proxies[i], proxies[j]] = [proxies[j], proxies[i]];
   }
-  if (proxies.length > 12) proxies = proxies.slice(0, 12);
+  if (proxies.length > 10) proxies = proxies.slice(0, 10);
+  const proxyPlan = [...proxies, null, null];
   const mailPlan = buildMailPlan();
   let lastRateLimited = null;
   let lastError = null;
 
   for (let tryNo = 1; tryNo <= opts.maxEmailTries; tryNo++) {
-    const proxy = proxies.length ? proxies[(tryNo - 1) % proxies.length] : null;
+    const proxy = proxyPlan[(tryNo - 1) % proxyPlan.length];
     const spec = mailPlan[(tryNo - 1) % mailPlan.length];
     progress('Menyiapkan temp mail & proxy', 240);
 
@@ -467,9 +468,9 @@ async function createOne(browser, opts) {
       if (su.status === 'rate_limited') {
         lastRateLimited = su;
         await ctx.close();
-        const hasMoreProxy = tryNo < proxies.length;
-        if (hasMoreProxy) {
-          log(`  rate limited, rotate proxy (${tryNo}/${proxies.length})`);
+        const hasNext = tryNo < proxyPlan.length;
+        if (hasNext) {
+          log(`  rate limited, rotate proxy/direct (${tryNo}/${proxyPlan.length})`);
           continue;
         }
         if (!opts.waitRateLimit) {
