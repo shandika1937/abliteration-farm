@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 
 const DIR = __dirname;
 const FARMER = path.join(DIR, 'farmer.js');
+const RC_SCRIPT = path.join(DIR, 'runcomputer.js');
 const SETTINGS_FILE = path.join(DIR, 'settings.json');
 const LOG_FILE = path.join(DIR, 'jobs.log');
 
@@ -30,6 +31,9 @@ const API = `https://api.telegram.org/bot${TOKEN}`;
 
 const chatId = Number(process.argv[2]);
 const messageId = process.argv[3] ? Number(process.argv[3]) : null;
+const platformArg = String(process.argv[4] || 'abliteration').toLowerCase();
+const PLATFORM = ['abliteration', 'runcomputer'].includes(platformArg) ? platformArg : 'abliteration';
+const PLATFORM_NAME = PLATFORM === 'runcomputer' ? 'RunComputer.id' : 'Abliteration.ai';
 const LOCK_FILE = path.join(DIR, `.running-${chatId}`);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -113,6 +117,27 @@ function fmtCredit(c) {
 }
 
 function resultHtml(acc, credit = null) {
+  const isRC = PLATFORM === 'runcomputer' || acc.platform === 'runcomputer';
+  if (isRC) {
+    const key = acc.apiKey || acc.key || '-';
+    const call = acc.call || null;
+    const callText = call ? `${esc(acc.model || '-')} · HTTP ${esc(call.status)}` : '-';
+    const lines = [
+      '<h2>✅ FARM BERHASIL</h2>',
+      '<blockquote>Akun <b>RunComputer.id</b> berhasil dibuat + API key aktif.</blockquote>',
+      '<table bordered striped>',
+      '<tr><th>Data</th><th>Detail</th></tr>',
+      `<tr><td>Email Login</td><td><code>${esc(acc.email)}</code></td></tr>`,
+      `<tr><td>API Key</td><td><code>${esc(key)}</code></td></tr>`,
+      '<tr><td>Status</td><td>✅ Aktif</td></tr>',
+      `<tr><td>Uji Call</td><td>${callText}</td></tr>`,
+      '</table>',
+    ];
+    return {
+      html: lines.join('\n'),
+      keyboard: { inline_keyboard: [[{ text: '🔁 Farm Lagi', callback_data: 'farm:pick:runcomputer' }]] },
+    };
+  }
   const bought = acc.bought && acc.plan === 'developer';
   const lines = [
     '<h2>✅ FARM BERHASIL</h2>',
@@ -130,11 +155,12 @@ function resultHtml(acc, credit = null) {
   if (acc.card) lines.push('<blockquote>VCC di atas yang berhasil dipakai untuk beli plan Developer.</blockquote>');
   return {
     html: lines.join('\n'),
-    keyboard: { inline_keyboard: [[{ text: '🔁 Farm Lagi', callback_data: 'farm:run:abliteration' }]] },
+    keyboard: { inline_keyboard: [[{ text: '🔁 Farm Lagi', callback_data: `farm:pick:${PLATFORM}` }]] },
   };
 }
 
 function failHtml(reason) {
+  const pname = PLATFORM_NAME;
   let msg = String(reason || 'Unknown error');
   if (/RATE_LIMITED/i.test(msg)) {
     const m = msg.match(/wait (\d+)s/i);
@@ -147,17 +173,19 @@ function failHtml(reason) {
       '<h2>❌ FARM GAGAL</h2>',
       '<table bordered striped>',
       '<tr><th>Platform</th><th>Keterangan</th></tr>',
-      `<tr><td>Abliteration.ai</td><td>${esc(msg)}</td></tr>`,
+      `<tr><td>${esc(pname)}</td><td>${esc(msg)}</td></tr>`,
       '</table>',
     ].join('\n'),
-    keyboard: { inline_keyboard: [[{ text: '🔁 Coba Lagi', callback_data: 'farm:run:abliteration' }]] },
+    keyboard: { inline_keyboard: [[{ text: '🔁 Coba Lagi', callback_data: `farm:pick:${PLATFORM}` }]] },
   };
 }
 
 function runFarmer(extraArgs = [], onProgress = null) {
   return new Promise((resolve) => {
-    const args = [FARMER, '--count', '1', '--buy', '--bin', FARM_BIN, '--json', ...extraArgs];
-    if (FARM_PROXY) args.push('--proxy', FARM_PROXY);
+    const args = PLATFORM === 'runcomputer'
+      ? [RC_SCRIPT, '--json', ...extraArgs]
+      : [FARMER, '--count', '1', '--buy', '--bin', FARM_BIN, '--json', ...extraArgs];
+    if (FARM_PROXY && PLATFORM !== 'runcomputer') args.push('--proxy', FARM_PROXY);
     const child = spawn(process.execPath, args, { cwd: DIR, env: process.env });
     let stdout = '';
     let stderr = '';
@@ -186,7 +214,7 @@ function runFarmer(extraArgs = [], onProgress = null) {
     child.on('close', () => {
       clearTimeout(timer);
       if (pending.trim()) handleLine(pending.trim());
-      const m = stdout.match(/^FARM_RESULT:(\{.*\})\s*$/m);
+      const m = stdout.match(/^(?:FARM|RC)_RESULT:(\{.*\})\s*$/m);
       if (m) { try { return resolve(JSON.parse(m[1])); } catch {} }
       resolve({ ok: false, error: (stderr || stdout || 'farmer exited without result').trim().split('\n').slice(-3).join(' | ') });
     });
@@ -199,18 +227,18 @@ function progressHtml(stage, etaSec) {
   return [
     '<h2>⏳ FARMING...</h2>',
     '<table bordered striped>',
-    '<tr><th>Platform</th><td>Abliteration.ai</td></tr>',
+    `<tr><th>Platform</th><td>${PLATFORM_NAME}</td></tr>`,
     `<tr><th>Tahap</th><td>${esc(stage)}</td></tr>`,
     `<tr><th>Estimasi selesai</th><td>±${mins} menit lagi</td></tr>`,
     '</table>',
-    '<blockquote>Bot otomatis beli plan <b>Developer</b> setelah akun jadi.</blockquote>',
+    `<blockquote>${PLATFORM === 'runcomputer' ? 'Bot membuat akun + API key RunComputer.id.' : 'Bot otomatis beli plan <b>Developer</b> setelah akun jadi.'}</blockquote>`,
   ].join('\n');
 }
 
 async function main() {
   if (!Number.isSafeInteger(chatId) || chatId === 0) throw new Error('bad chatId');
   try {
-    log('job start chat', chatId, 'msg', messageId || '-');
+    log('job start chat', chatId, 'msg', messageId || '-', 'platform', PLATFORM);
     const progressState = { stage: 'Menyiapkan browser & proxy', etaSec: 240, lastEdit: 0, lastStage: '' };
     const maybeEdit = () => {
       if (!messageId) return;

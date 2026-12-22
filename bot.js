@@ -125,20 +125,66 @@ function kb(rows) {
 
 function menuKeyboard() {
   return kb([
-    [{ text: '🚀 Abliteration.ai', callback_data: 'farm:run:abliteration' }],
+    [{ text: '🚀 Abliteration.ai', callback_data: 'farm:pick:abliteration' }],
+    [{ text: '🖥 RunComputer.id', callback_data: 'farm:pick:runcomputer' }],
   ]);
 }
 
-async function showMenu(chatId, replyTo = null) {
-  const html = [
+function platformName(platform) {
+  return platform === 'runcomputer' ? 'RunComputer.id' : 'Abliteration.ai';
+}
+
+function menuHtml() {
+  return [
     '<h2>🌾 FARM ACCOUNT</h2>',
-    '<blockquote>Pilih platform yang mau di-farm. Akun dibuat otomatis + langsung auto beli plan <b>Developer</b>.</blockquote>',
+    '<blockquote>Pilih platform yang mau di-farm. Setelah pilih platform, akan muncul konfirmasi <b>Iya / Tidak</b> dulu.</blockquote>',
     '<table bordered striped>',
     '<tr><th>Platform</th><th>Status</th></tr>',
     '<tr><td>Abliteration.ai</td><td>Tersedia</td></tr>',
+    '<tr><td>RunComputer.id</td><td>Tersedia</td></tr>',
     '</table>',
   ].join('\n');
+}
+
+async function showMenu(chatId, replyTo = null, editMessageId = null) {
+  const html = menuHtml();
+  if (editMessageId) {
+    const ed = await editRich(chatId, editMessageId, html, menuKeyboard());
+    if (ed) return true;
+  }
   return sendRich(chatId, html, menuKeyboard(), replyTo);
+}
+
+function confirmHtml(platform) {
+  const name = platformName(platform);
+  const action = platform === 'runcomputer'
+    ? 'Buat akun <b>RunComputer.id</b> baru + generate API key <code>rc_live_...</code>.'
+    : 'Buat akun <b>Abliteration.ai</b> baru + auto beli plan <b>Developer</b> pakai VCC.';
+  return [
+    '<h2>❓ KONFIRMASI FARM</h2>',
+    '<table bordered striped>',
+    '<tr><th>Platform</th><th>Aksi</th></tr>',
+    `<tr><td>${esc(name)}</td><td>${action}</td></tr>`,
+    '</table>',
+    '<blockquote>Yakin mau farm sekarang?</blockquote>',
+  ].join('\n');
+}
+
+function confirmKeyboard(platform) {
+  return kb([
+    [{ text: '✅ Iya, Farm', callback_data: `farm:confirm:${platform}` }],
+    [{ text: '❌ Tidak', callback_data: 'farm:menu' }],
+  ]);
+}
+
+async function showConfirm(chatId, platform, editMessageId = null, replyTo = null) {
+  const html = confirmHtml(platform);
+  const keyboard = confirmKeyboard(platform);
+  if (editMessageId) {
+    const ed = await editRich(chatId, editMessageId, html, keyboard);
+    if (ed) return true;
+  }
+  return sendRich(chatId, html, keyboard, replyTo);
 }
 
 function fmtCard(card) {
@@ -164,7 +210,7 @@ function resultHtml(acc, credit = null) {
   lines.push('</table>');
   if (acc.card) lines.push('<blockquote>VCC di atas yang berhasil dipakai untuk beli plan Developer.</blockquote>');
   const keyboard = kb([
-    [{ text: '🔁 Farm Lagi', callback_data: 'farm:run:abliteration' }],
+    [{ text: '🔁 Farm Lagi', callback_data: 'farm:pick:abliteration' }],
   ]);
   return { html: lines.join('\n'), keyboard };
 }
@@ -186,7 +232,7 @@ function failHtml(reason) {
     `<tr><td>Abliteration.ai</td><td>${esc(msg)}</td></tr>`,
     '</table>',
   ].join('\n');
-  return { html, keyboard: kb([[{ text: '🔁 Coba Lagi', callback_data: 'farm:run:abliteration' }]]) };
+  return { html, keyboard: kb([[{ text: '🔁 Coba Lagi', callback_data: 'farm:pick:abliteration' }]]) };
 }
 
 function runFarmer() {
@@ -217,8 +263,10 @@ function runFarmer() {
   });
 }
 
-async function handleRun(chatId, messageId, userId) {
+async function handleRun(chatId, messageId, userId, platform = 'abliteration') {
   if (!isAllowed(userId)) return;
+  platform = ['abliteration', 'runcomputer'].includes(platform) ? platform : 'abliteration';
+  const pname = platformName(platform);
   const lockFile = path.join(DIR, `.running-${chatId}`);
   if (running.has(chatId) || fs.existsSync(lockFile)) {
     return editRich(chatId, messageId, [
@@ -231,11 +279,11 @@ async function handleRun(chatId, messageId, userId) {
     const status = [
       '<h2>⏳ FARMING...</h2>',
       '<table bordered striped>',
-      '<tr><th>Platform</th><td>Abliteration.ai</td></tr>',
+      `<tr><th>Platform</th><td>${esc(pname)}</td></tr>`,
       '<tr><th>Tahap</th><td>Menyiapkan browser & proxy</td></tr>',
       '<tr><th>Estimasi selesai</th><td>±4 menit lagi</td></tr>',
       '</table>',
-      '<blockquote>Bot otomatis beli plan <b>Developer</b> setelah akun jadi.</blockquote>',
+      `<blockquote>${platform === 'runcomputer' ? 'Bot membuat akun + API key RunComputer.id.' : 'Bot otomatis beli plan <b>Developer</b> setelah akun jadi.'}</blockquote>`,
     ].join('\n');
     let statusMsgId = messageId || null;
     let edited = false;
@@ -247,7 +295,7 @@ async function handleRun(chatId, messageId, userId) {
 
     fs.writeFileSync(lockFile, 'spawning');
     const logFd = fs.openSync(path.join(DIR, 'jobs.log'), 'a');
-    const child = spawn(process.execPath, [path.join(DIR, 'job.js'), String(chatId), String(statusMsgId || '')], {
+    const child = spawn(process.execPath, [path.join(DIR, 'job.js'), String(chatId), String(statusMsgId || ''), platform], {
       cwd: DIR,
       env: process.env,
       detached: true,
@@ -370,8 +418,11 @@ async function handleUpdate(u) {
     }
 
     const data = cq.data || '';
-    if (data === 'farm:menu') return showMenu(chatId);
-    if (data === 'farm:run:abliteration') return handleRun(chatId, messageId, fromId);
+    if (data === 'farm:menu') return showMenu(chatId, null, messageId);
+    const pickM = data.match(/^farm:(?:pick|run):(abliteration|runcomputer)$/);
+    if (pickM) return showConfirm(chatId, pickM[1], messageId);
+    const confirmM = data.match(/^farm:confirm:(abliteration|runcomputer)$/);
+    if (confirmM) return handleRun(chatId, messageId, fromId, confirmM[1]);
   }
 }
 
@@ -391,9 +442,11 @@ function startControlServer() {
     }
     const chat = Number(u.searchParams.get('chat') || loadSettings().resultChatId || -1005948804726);
     const runNow = u.searchParams.get('now') !== '0';
+    const platform = ['abliteration', 'runcomputer'].includes(String(u.searchParams.get('platform') || '').toLowerCase())
+      ? String(u.searchParams.get('platform')).toLowerCase() : 'abliteration';
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, chat, trigger: runNow }));
-    if (runNow) handleRun(chat, null, OWNER_ID).catch((e) => log('trigger error:', e.message));
+    res.end(JSON.stringify({ ok: true, chat, platform, trigger: runNow }));
+    if (runNow) handleRun(chat, null, OWNER_ID, platform).catch((e) => log('trigger error:', e.message));
   });
   server.on('error', (e) => log('control server error:', e.message));
   server.listen(port, '0.0.0.0', () => log('control server listening on', port));

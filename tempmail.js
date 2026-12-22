@@ -167,12 +167,12 @@ async function fetchMessage(inbox, id) {
   return '';
 }
 
-async function waitForCode(inbox, seenIds, timeoutMs = 150000) {
+async function waitForCode(inbox, seenIds, timeoutMs = 150000, senderRegex = /abliteration/i) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const msgs = await listMessages(inbox);
-      const hit = msgs.find((m) => !seenIds.has(m.id) && /abliteration/i.test(`${m.from || ''} ${m.subject || ''}`));
+      const hit = msgs.find((m) => !seenIds.has(m.id) && senderRegex.test(`${m.from || ''} ${m.subject || ''}`));
       if (hit) {
         const body = await fetchMessage(inbox, hit.id);
         const code = extractCode(body);
