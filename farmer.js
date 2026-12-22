@@ -201,6 +201,7 @@ async function launch(opts) {
       '--disable-gpu',
       '--disable-dev-shm-usage',
       '--disable-blink-features=AutomationControlled',
+      '--ignore-certificate-errors',
       '--lang=en-US',
     ],
   });
@@ -393,17 +394,12 @@ function buildMailPlan() {
     { name: 'mail.tm' },
     { name: 'emailnator', emailType: 1 },
   ];
+  const first = specs.shift(); // emailnator dotGmail = paling reliable, selalu coba pertama
   for (let i = specs.length - 1; i > 0; i--) {
     const j = randInt(i + 1);
     [specs[i], specs[j]] = [specs[j], specs[i]];
   }
-  // keep dotGmail near the front: 50% of the time try it first
-  const idx3 = specs.findIndex((x) => x.name === 'emailnator' && x.emailType === 3);
-  if (idx3 > 0 && randInt(2) === 0) {
-    const [it] = specs.splice(idx3, 1);
-    specs.unshift(it);
-  }
-  return specs;
+  return [first, ...specs];
 }
 
 async function createOne(browser, opts) {
@@ -418,7 +414,8 @@ async function createOne(browser, opts) {
     [proxies[i], proxies[j]] = [proxies[j], proxies[i]];
   }
   if (proxies.length > 10) proxies = proxies.slice(0, 10);
-  const proxyPlan = [...proxies, null, null];
+  const proxyFirst = process.env.FARM_PROXY_FIRST === '1';
+  const proxyPlan = proxyFirst ? [...proxies, null, null] : [null, ...proxies, null];
   const mailPlan = buildMailPlan();
   let lastRateLimited = null;
   let lastError = null;

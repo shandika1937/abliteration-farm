@@ -37,6 +37,7 @@ const esc = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</
 function log(...a) {
   const line = `${new Date().toISOString().slice(11, 19)} ${a.join(' ')}`;
   try { fs.appendFileSync(LOG_FILE, line + '\n'); } catch {}
+  try { console.log(line); } catch {}
 }
 
 async function tg(method, payload, timeoutMs = 15000) {
@@ -163,10 +164,12 @@ function runFarmer(extraArgs = [], onProgress = null) {
     let pending = '';
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 45 * 60 * 1000);
     const handleLine = (line) => {
-      if (!onProgress) return;
+      if (!line) return;
       const pm = line.match(/^FARM_PROGRESS:(\{.*\})$/);
       if (pm) {
-        try { onProgress(JSON.parse(pm[1])); } catch {}
+        if (onProgress) { try { onProgress(JSON.parse(pm[1])); } catch {} }
+      } else {
+        console.log('[farmer]', line);
       }
     };
     child.stdout.on('data', (d) => {
