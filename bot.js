@@ -376,8 +376,8 @@ async function handleUpdate(u) {
 }
 
 function startControlServer() {
-  const port = Number(process.env.PORT || 0);
-  if (!port) return;
+  const port = Number(process.env.PORT) || 3000;
+  log('starting control server, PORT env:', process.env.PORT || '(unset)', '->', port);
   const key = process.env.TRIGGER_KEY || '';
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://localhost');
@@ -395,6 +395,7 @@ function startControlServer() {
     res.end(JSON.stringify({ ok: true, chat, trigger: runNow }));
     if (runNow) handleRun(chat, null, OWNER_ID).catch((e) => log('trigger error:', e.message));
   });
+  server.on('error', (e) => log('control server error:', e.message));
   server.listen(port, '0.0.0.0', () => log('control server listening on', port));
 }
 
